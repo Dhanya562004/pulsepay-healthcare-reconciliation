@@ -63,15 +63,6 @@ The application includes an operator web portal located in [`web/`](./web), buil
 - **Secret Isolation**: The backend API key is kept strictly server-side; the client browser never receives or transmits API keys.
 - **Strict Headers & Safe Rendering**: Configured with strict Content Security Policy (CSP), anti-clickjacking headers, and plain-text escaping (no `dangerouslySetInnerHTML`).
 
-### Web App Screenshot
-<!-- Web App Screenshot Placeholder -->
-> **Screenshot Placeholder**
->
-> *(Screenshot will be placed here upon live deployment)*
->
-> `![PulsePay Next.js Web App](docs/images/web-app-screenshot.png)`
-
-
 ---
 
 ## 🏗️ Architecture & Component Flow
@@ -190,6 +181,14 @@ pulsepay-healthcare-reconciliation/
 │       ├── middleware.py              # Request latency & tracing middleware
 │       └── seed.py                    # Healthcare billing seed dataset
 │
+├── tests/                             # Automated pytest test suite (in-memory SQLite)
+│   ├── conftest.py                    # In-memory SQLite fixtures & dependency overrides
+│   ├── test_auth.py                   # API-key authentication tests
+│   ├── test_cors.py                   # CORS allowlist & credential tests
+│   ├── test_payments.py               # Payment pagination & detail tests
+│   ├── test_reconciliation.py         # 5 mismatch detection rules & clean data
+│   └── test_webhooks.py               # Webhook idempotency & edge cases
+│
 └── scripts/
     └── simulate_webhooks.py           # CLI Webhook simulation & stress test script
 ```
@@ -200,9 +199,8 @@ pulsepay-healthcare-reconciliation/
 
 - **Simulated Gateways:** Payment gateway interactions (Stripe, Razorpay) are simulated locally; no external payment gateway APIs or live financial networks are contacted.
 - **Not PCI Certified:** This is a simulation project and is not PCI-DSS certified. It is not designed or intended to store or process real credit cards or Protected Health Information (PHI).
-- **No Authentication:** The API currently does not implement authentication or authorization checks. Webhook endpoints do not verify cryptographic HMAC signatures.
+- **Authentication:** API-key authentication is required via the `X-Api-Key` header on all endpoints, except for `GET /`, documentation routes (`/docs`, `/redoc`, `/openapi.json`), and `OPTIONS` preflight requests, which are exempt. All other endpoints, including webhooks (`/webhook/payment`), require the key. Inspection of the webhook implementation confirms that incoming webhooks do not verify cryptographic HMAC signatures.
 - **Free-Tier Cold Starts:** Deployed demo instances hosted on free cloud tiers (such as Render) experience cold starts and request latency after periods of inactivity.
-- **Test Suite:** No formal unit test suite (pytest) is configured; testing is currently limited to the manual simulation script (`scripts/simulate_webhooks.py`).
 
 ---
 
@@ -232,14 +230,23 @@ streamlit run app.py
 
 ## 🧪 Webhook Simulation Lab
 
-Run the automated test suite to verify idempotency, out-of-order protection, and reconciliation:
+Run the automated test suite to verify idempotency, out-of-order protection, and reconciliation. The simulation script reads `API_KEY` from the environment and sends it as the `X-Api-Key` header on protected requests.
 
 ```bash
 # Test against local server
 python scripts/simulate_webhooks.py
 
-# Or run against live Render backend
-FASTAPI_BACKEND_URL=https://pulsepay-backend-po8g.onrender.com python scripts/simulate_webhooks.py
+# Or run against live Render backend (Linux / macOS)
+API_KEY="YOUR_API_KEY" FASTAPI_BACKEND_URL=https://pulsepay-backend-po8g.onrender.com python scripts/simulate_webhooks.py
+```
+
+**Windows PowerShell:**
+```powershell
+$env:API_KEY = "YOUR_API_KEY"
+$env:FASTAPI_BACKEND_URL = "https://pulsepay-backend-po8g.onrender.com"
+python scripts/simulate_webhooks.py
+Remove-Item Env:API_KEY
+Remove-Item Env:FASTAPI_BACKEND_URL
 ```
 
 **Sample Output:**
@@ -261,6 +268,33 @@ Created Payment ID: a707a814-cb32-459d-a6cb-ee1ea5be207d | Status: INITIATED
 
 ---
 
+## 🧪 Tests
+
+PulsePay includes an automated backend test suite built with **pytest**, running against an isolated in-memory SQLite setup using FastAPI dependency overrides.
+
+- **Command:** `pytest -v`
+- **Result:** 25 passed
+
+### Breakdown by File
+- `test_auth.py`: 6
+- `test_cors.py`: 4
+- `test_payments.py`: 5
+- `test_reconciliation.py`: 6
+- `test_webhooks.py`: 4
+
+### Tested Behavior
+- API-key authentication enforcement, rejection of invalid/missing keys, and verification of exempt routes
+- CORS allowlist restrictions, blocked origin rejection, and credential safety rules
+- Payment pagination (`limit`, `offset`, `hasMore`, input validation) and detail retrieval
+- Webhook lifecycle processing, success state transitions, and audit logging
+- Webhook idempotency and duplicate event prevention (`DUPLICATE_IGNORED`)
+- Out-of-order and delayed event protection (`DELAYED_IGNORED`)
+- Unknown payment handling without server crashes (`PAYMENT_NOT_FOUND`)
+- All 5 financial reconciliation mismatch rules (`PAID_WITHOUT_SUCCESS_PAYMENT`, `SUCCESS_PAYMENT_INVOICE_PENDING`, `MULTIPLE_SUCCESS_PAYMENTS`, `UNRETRIED_FAILED_PAYMENT`, `AMOUNT_DISCREPANCY`)
+- Clean-data reconciliation scenario with zero mismatches
+
+---
+
 ## 📡 Live API Endpoints & cURL Examples
 
 The backend is live at: `https://pulsepay-backend-po8g.onrender.com`
@@ -272,13 +306,15 @@ curl -X GET "https://pulsepay-backend-po8g.onrender.com/"
 
 ### 2. System Metrics & KPIs (`GET /metrics`)
 ```bash
-curl -X GET "https://pulsepay-backend-po8g.onrender.com/metrics"
+curl -X GET "https://pulsepay-backend-po8g.onrender.com/metrics" \
+     -H "X-Api-Key: YOUR_API_KEY"
 ```
 
 ### 3. Create Invoice (`POST /invoices`)
 ```bash
 curl -X POST "https://pulsepay-backend-po8g.onrender.com/invoices" \
      -H "Content-Type: application/json" \
+     -H "X-Api-Key: YOUR_API_KEY" \
      -d '{
            "patient_id": "PAT-90210",
            "patient_name": "Sarah Connor",
@@ -291,6 +327,7 @@ curl -X POST "https://pulsepay-backend-po8g.onrender.com/invoices" \
 ```bash
 curl -X POST "https://pulsepay-backend-po8g.onrender.com/payments/create" \
      -H "Content-Type: application/json" \
+     -H "X-Api-Key: YOUR_API_KEY" \
      -d '{
            "invoice_id": "<INVOICE_UUID>",
            "amount": 1250.00,
@@ -302,6 +339,7 @@ curl -X POST "https://pulsepay-backend-po8g.onrender.com/payments/create" \
 ```bash
 curl -X POST "https://pulsepay-backend-po8g.onrender.com/webhook/payment" \
      -H "Content-Type: application/json" \
+     -H "X-Api-Key: YOUR_API_KEY" \
      -d '{
            "event_id": "evt_live_test_998877",
            "payment_id": "<PAYMENT_UUID>",
@@ -311,12 +349,14 @@ curl -X POST "https://pulsepay-backend-po8g.onrender.com/webhook/payment" \
 
 ### 6. Run Financial Reconciliation (`GET /reconcile`)
 ```bash
-curl -X GET "https://pulsepay-backend-po8g.onrender.com/reconcile"
+curl -X GET "https://pulsepay-backend-po8g.onrender.com/reconcile" \
+     -H "X-Api-Key: YOUR_API_KEY"
 ```
 
 ### 7. Bulk Retry Failed Payments (`POST /payments/retry-all`)
 ```bash
-curl -X POST "https://pulsepay-backend-po8g.onrender.com/payments/retry-all"
+curl -X POST "https://pulsepay-backend-po8g.onrender.com/payments/retry-all" \
+     -H "X-Api-Key: YOUR_API_KEY"
 ```
 
 ---
